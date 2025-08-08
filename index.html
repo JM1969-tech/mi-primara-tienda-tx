@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Lista de Verificación Tienda de Ropa</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { font-family: 'Inter', sans-serif; }
+    input[type="date"]::-webkit-calendar-picker-indicator { cursor: pointer; }
+    .loader {
+      border: 4px solid #f3f3f3;
+      border-top: 4px solid #3498db;
+      border-radius: 50%;
+      width: 20px;
+      height: 20px;
+      animation: spin 1s linear infinite;
+    }
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+  </style>
+  <!-- Bibliotecas externas para funcionalidades -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script type="module">
+    // Importaciones de Firebase para Firestore y autenticación
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, setDoc, onSnapshot, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    
+    // Variables globales de Firebase
+    const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+    let app = null;
+    let db = null;
+    let auth = null;
+    let user = null;
+    let unsubscribe = null;
+    let isLoading = true;
+    let collaborationId = localStorage.getItem('clothing-store-checklist-id') || null;
+
+    // Estado de la aplicación
+    let state = {
+        checklistItems: [],
+        isLoading: true,
+        collaborationId: collaborationId,
+        isAuthReady: false,
+        uiState: 'initial' // 'initial', 'loading', 'checklist'
+    };
+
+    // Inicializar Firebase si la configuración está disponible
+    if (Object.keys(firebaseConfig).length > 0) {
+      app = initializeApp(firebaseConfig);
+      db = getFirestore(app);
+      auth = getAuth(app);
+    }
+    
+    // Lista de verificación por defecto
+    const defaultChecklistItems = [
+      { id: 1, task: 'Elegir una estructura empresarial (se recomienda LLC por protección).', cost: 300, realCost: 0, estimatedTime: '2-3 días hábiles (en línea)', startDate: '', completionDate: '', isExpanded: false, notes: 'El costo aproximado es la tarifa de presentación de la Secretaría de Estado de Texas.', documentUrl: null, paymentDocumentUrl: null, link: 'https://www.sos.state.tx.us/corp/formation.shtml', section: 'Trámites', costLabel: 'Costo Estimado' },
+      { id: 2, task: 'Registrar la entidad comercial con la Secretaría de Estado de Texas (para LLC/Corporación).', cost: 0, realCost: 0, estimatedTime: '2-3 días hábiles (en línea)', startDate: '', completionDate: '', isExpanded: false, notes: 'Este costo es la tarifa de presentación de la entidad, que ya está incluida en la estimación de la estructura empresarial.', documentUrl: null, paymentDocumentUrl: null, link: 'https://www.sos.state.tx.gov/corp/formation.shtml', section: 'Trámites', costLabel: 'Costo Estimado' },
+      { id: 3, task: 'Obtener un Número de Identificación de Empleador (EIN) del IRS.', cost: 0, realCost: 0, estimatedTime: 'Inmediato (en línea)', startDate: '', completionDate: '', isExpanded: false, notes: 'Este trámite es gratuito a través del sitio web del IRS.', documentUrl: null, paymentDocumentUrl: null, link: 'https://www.irs.gov/es/businesses/small-businesses-self-employed/apply-for-an-employer-identification-number-ein-online', section: 'Trámites', costLabel: 'Costo Estimado' },
+      { id: 4, task: 'Obtener el Permiso de Impuesto sobre Ventas y Uso de Texas (obligatorio para minoristas).', cost: 0, realCost: 0, estimatedTime: 'Aproximadamente 4 semanas', startDate: '', completionDate: '', isExpanded: false, notes: 'Este trámite es gratuito a través de la Contraloría de Cuentas Públicas de Texas.', documentUrl: null, paymentDocumentUrl: null, link: 'https://comptroller.texas.gov/taxes/sales/', section: 'Trámites', costLabel: 'Costo Estimado' },
+      { id: 5, task: 'Investigar las leyes de zonificación y obtener un Certificado de Ocupación (CO) para la ubicación física.', cost: 500, realCost: 0, estimatedTime: 'Varía por ciudad/condado (puede tomar hasta 90 días o más)', startDate: '', completionDate: '', isExpanded: false, notes: 'El costo varía significativamente por ciudad/condado. Este es un costo de inspección estimado. Consulta el departamento de Permisos de la Ciudad de Weslaco para más información.', documentUrl: null, paymentDocumentUrl: null, link: 'https://www.weslacotx.gov/departments/planning___c_e/building/index.php', section: 'Trámites', costLabel: 'Costo Estimado' },
+      { id: 6, task: 'Buscar permisos y licencias locales adicionales (ciudad y condado).', cost: 100, realCost: 0, estimatedTime: 'Varía por ubicación', startDate: '', completionDate: '', isExpanded: false, notes: 'Los costos varían mucho según la ubicación (por ejemplo, permisos de señalización, alarma). Consulta el departamento de Permisos de la Ciudad de Weslaco.', documentUrl: null, paymentDocumentUrl: null, link: 'https://www.weslacotx.gov/departments/planning___c_e/building/index.php', section: 'Trámites', costLabel: 'Costo Estimado' },
+      { id: 7, task: 'Abrir una cuenta bancaria comercial para separar las finanzas personales y empresariales.', cost: 0, realCost: 0, estimatedTime: 'Inmediato a 3-8 semanas (depende del banco)', startDate: '', completionDate: '', isExpanded: false, notes: 'Apertura gratuita, pero se pueden aplicar tarifas de mantenimiento de cuenta. Te recomendamos contactar a tu banco de preferencia para iniciar el trámite.', documentUrl: null, paymentDocumentUrl: null, link: null, section: 'Trámites', costLabel: 'Costo Estimado' },
+      { id: 8, task: 'Revisar las regulaciones federales y estatales de etiquetado de ropa (FTC y CPSC).', cost: 0, realCost: 0, estimatedTime: 'Continuo', startDate: '', completionDate: '', isExpanded: false, notes: 'No hay costos de presentación, pero es crucial para el cumplimiento y para evitar multas.', documentUrl: null, paymentDocumentUrl: null, link: 'https://www.ftc.gov/business-guidance/resources/textile-wool-fur-act-rules-and-regulations', section: 'Trámites', costLabel: 'Costo Estimado' },
+      { id: 9, task: 'Registrarte en la Comisión de la Fuerza Laboral de Texas para el impuesto de desempleo (si vas a contratar empleados).', cost: 0, realCost: 0, estimatedTime: 'Dentro de 10 días de contratar empleados', startDate: '', completionDate: '', isExpanded: false, notes: 'Registro gratuito, pero se aplicará un impuesto de nómina.', documentUrl: null, paymentDocumentUrl: null, link: 'https://twc.texas.gov/businesses/unemployment-tax', section: 'Trámites', costLabel: 'Costo Estimado' },
+      { id: 10, task: 'Investigar las obligaciones del Impuesto de Franquicia de Texas para tu tipo de entidad.', cost: 0, realCost: 0, estimatedTime: 'Continuo (presentación anual)', startDate: '', completionDate: '', isExpanded: false, notes: 'Presentación obligatoria anual, incluso si el impuesto a pagar es cero. El costo inicial de presentación es cero.', documentUrl: null, paymentDocumentUrl: null, link: 'https://comptroller.texas.gov/taxes/franchise/', section: 'Trámites', costLabel: 'Costo Estimado' },
+      { id: 11, task: 'Contrato de renta y revisión de permisos del local.', cost: 0, realCost: 0, estimatedTime: 'Varía', startDate: '', completionDate: '', isExpanded: false, notes: 'Asegurarse de que el contrato incluya cláusulas de reparación y uso comercial, revisar permisos de zonificación.', documentUrl: null, paymentDocumentUrl: null, link: null, section: 'Preparación Física', costLabel: 'Presupuesto' },
+      { id: 12, task: 'Limpieza del local.', cost: 200, realCost: 0, estimatedTime: '1-2 días', startDate: '', completionDate: '', isExpanded: false, notes: 'Limpieza profunda de pisos, paredes, ventanas, y cualquier área de almacenamiento.', documentUrl: null, paymentDocumentUrl: null, link: null, section: 'Preparación Física', costLabel: 'Presupuesto' },
+      { id: 13, task: 'Revisión y adecuación instalación electrica.', cost: 800, realCost: 0, estimatedTime: '3-5 días', startDate: '', completionDate: '', isExpanded: false, notes: 'Contratar a un electricista para revisar cableado, tomas de corriente y paneles de fusibles, y hacer cualquier reparación o mejora necesaria.', documentUrl: null, paymentDocumentUrl: null, link: null, section: 'Preparación Física', costLabel: 'Presupuesto' },
+      { id: 14, task: 'Revisión y adecuacion instalacion hidraulica.', cost: 500, realCost: 0, estimatedTime: '2-3 días', startDate: '', completionDate: '', isExpanded: false, notes: 'Revisión de tuberías, grifos y sanitarios. Reparación de fugas o instalaciones de nuevos componentes si fuera necesario.', documentUrl: null, paymentDocumentUrl: null, link: null, section: 'Preparación Física', costLabel: 'Presupuesto' },
+      { id: 15, task: 'Pintura y decoracion del local.', cost: 600, realCost: 0, estimatedTime: '3-4 días', startDate: '', completionDate: '', isExpanded: false, notes: 'Pintar las paredes con colores que reflejen la marca, y añadir elementos decorativos como cuadros o estanterías.', documentUrl: null, paymentDocumentUrl: null, link: null, section: 'Preparación Física', costLabel: 'Presupuesto' },
+      { id: 16, task: 'Iluminacion.', cost: 700, realCost: 0, estimatedTime: '1-2 días', startDate: '', completionDate: '', isExpanded: false, notes: 'Instalar la iluminación adecuada para resaltar la ropa y crear un ambiente acogedor. Considerar luces LED para ahorrar energía.', documentUrl: null, paymentDocumentUrl: null, link: null, section: 'Preparación Física', costLabel: 'Presupuesto' },
+      { id: 17, task: 'Mobiliario.', cost: 1500, realCost: 0, estimatedTime: '1 semana', startDate: '', completionDate: '', isExpanded: false, notes: 'Comprar o fabricar estanterías, percheros, mesas de exhibición, mostrador de pago, espejos y probadores.', documentUrl: null, paymentDocumentUrl: null, link: null, section: 'Preparación Física', costLabel: 'Presupuesto' },
+      { id: 18, task: 'Punto de Venta.', cost: 1000, realCost: 0, estimatedTime: '1 semana', startDate: '', completionDate: '', isExpanded: false, notes: 'Configurar el software y hardware para el punto de venta (POS), incluyendo terminales de tarjetas, cajón de dinero, lector de código de barras y sistema de inventario.', documentUrl: null, paymentDocumentUrl: null, link: null, section: 'Preparación Física', costLabel: 'Presupuesto' },
+      { id: 19, task: 'Personal.', cost: 0, realCost: 0, estimatedTime: 'Continuo', startDate: '', completionDate: '', isExpanded: false, notes: 'Contratación y capacitación de personal de ventas. Crear un horario y establecer las responsabilidades de cada empleado.', documentUrl: null, paymentDocumentUrl: null, link: null, section: 'Preparación Física', costLabel: 'Presupuesto' },
+      { id: 20, task: 'Promocion en redes sociales.', cost: 200, realCost: 0, estimatedTime: 'Continuo', startDate: '', completionDate: '', isExpanded: false, notes: 'Crear perfiles en redes sociales (Facebook, Instagram, TikTok) y planear una estrategia de contenido para anunciar la apertura y promocionar productos.', documentUrl: null, paymentDocumentUrl: null, link: null, section: 'Preparación Física', costLabel: 'Presupuesto' },
+    ];
+    
+    // Función para configurar la aplicación
+    const setupApp = async () => {
+      if (auth) {
+        try {
+          if (initialAuthToken) {
+            await signInWithCustomToken(auth, initialAuthToken);
+          } else {
+            await signInAnonymously(auth);
+          }
+        } catch (error) {
+          console.error("Firebase authentication failed:", error);
+          showModal("Hubo un error de autenticación. Intenta recargar la página.", true);
+          state.isLoading = false;
+          renderApp();
+          return;
+        }
+
+        onAuthStateChanged(auth, (authUser) => {
+          user = authUser;
+          state.isAuthReady = true;
+          if (state.collaborationId) {
+            connectToSharedList(state.collaborationId);
+          } else {
+            state.uiState = 'initial';
+            state.isLoading = false;
+            renderApp();
+          }
+        });
+      } else {
+        console.error("Firebase is not initialized.");
+        state.isLoading = false;
+        renderApp();
+      }
+    };
+
+    // Conectarse a una lista compartida usando el ID
+    const connectToSharedList = async (id) => {
+      if (!db || !user || !state.isAuthReady) {
+        return;
+      }
+      
+      // Cancelar el listener anterior si existe
+      if (unsubscribe) {
+        unsubscribe();
+      }
+      
+      state.uiState = 'loading';
+      state.isLoading = true;
+      state.collaborationId = id;
+      localStorage.setItem('clothing-store-checklist-id', id);
+      renderApp();
+
+      // Referencia al documento público para colaboración
+      const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'clothing-store-checklists', id);
+      
+      // Comprobar si el documento existe para no sobrescribir una lista existente
+      const docSnap = await getDoc(docRef);
+      if (!docSnap.exists()) {
+        await setDoc(docRef, { items: defaultChecklistItems });
+      }
+
+      // Escuchar cambios en tiempo real
+      unsubscribe = onSnapshot(docRef, (docSnap) => {
+        if (docSnap.exists()) {
+          state.checklistItems = docSnap.data().items;
+        } else {
+          // Si el documento es borrado, se reinicia la lista
+          state.checklistItems = defaultChecklistItems;
+          localStorage.removeItem('clothing-store-checklist-id');
+          state.collaborationId = null;
+          state.uiState = 'initial';
+          showModal("La lista de colaboración ya no existe o fue eliminada.", true);
+        }
+        state.isLoading = false;
+        state.uiState = 'checklist';
+        renderApp();
+      }, (error) => {
+        console.error("Error fetching data from Firestore:", error);
+        state.isLoading = false;
+        showModal("Error al conectar con la lista. Por favor, revisa tu conexión.", true);
+        renderApp();
+      });
+    };
+
+    // Función para crear una nueva lista compartida
+    window.createNewSharedList = async () => {
+      if (!db || !user || !state.isAuthReady) { return; }
+      
+      const newId = generateRandomId();
+      await connectToSharedList(newId);
+    };
+
+    // Función para unirse a una lista existente
+    window.joinSharedList = async () => {
+      const inputId = document.getElementById('join-id-input').value;
+      if (inputId) {
+        const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'clothing-store-checklists', inputId);
+        const docSnap = await getDoc(docRef);
+        if (docSnap.exists()) {
+          await connectToSharedList(inputId);
+        } else {
+          showModal("El ID de colaboración no existe. Por favor, verifica el ID o crea una nueva lista.");
+        }
+      } else {
+        showModal("Por favor, ingresa un ID de colaboración.");
+      }
+    };
+    
+    // Función para generar un ID aleatorio
+    const generateRandomId = () => {
+      return Math.random().toString(36).substring(2, 9);
+    };
+
+    // Función para guardar los cambios en Firestore
+    const saveChanges = async () => {
+      if (user && db && state.collaborationId) {
+        const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'clothing-store-checklists', state.collaborationId);
+        try {
+          await setDoc(docRef, { items: state.checklistItems });
+        } catch (e) {
+          console.error("Failed to save data to Firestore:", e);
+        }
+      }
+    };
+
+    // --- Lógica para la integración de la API de Gemini ---
+    const generateMarketingIdeas = async () => {
+        const prompt = document.getElementById('marketing-prompt').value;
+        const outputDiv = document.getElementById('marketing-output');
+        const button = document.getElementById('marketing-button');
+        
+        outputDiv.innerHTML = `<div class="flex items-center text-blue-600"><div class="loader mr-2"></div> Generando ideas...</div>`;
+        button.disabled = true;
+
+        const payload = {
+            contents: [{ parts: [{ text: `Genera una lista de 5 ideas de marketing creativas y accionables para una tienda de ropa en Texas. Considera el siguiente contexto: "${prompt}". Las ideas deben ser adecuadas para redes sociales y promoción local.` }] }],
+        };
+        
+        const apiKey = ""; 
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-05-20:generateContent?key=${apiKey}`;
+
+        let response = null;
+        let result = null;
+        let retries = 0;
+        while (retries < 3) {
+            try {
+                response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                if (!response.ok) {
+                    if (response.status === 429) {
+                        retries++;
+                        await new Promise(res => setTimeout(res, Math.pow(2, retries) * 1000));
+                        continue;
+                    } else {
+                        throw new Error(`API call failed with status: ${response.status}`);
+                    }
+                }
+                result = await response.json();
+                break;
+            } catch (error) {
+                console.error("Fetch attempt failed:", error);
+                retries++;
+                await new Promise(res => setTimeout(res, Math.pow(2, retries) * 1000));
+            }
+        }
+
+        button.disabled = false;
+        if (!result) {
+            outputDiv.innerHTML = `<p class="text-red-500">Error: No se pudo obtener una respuesta de la API.</p>`;
+            return;
+        }
+
+        const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (text) {
+            outputDiv.innerHTML = `<p class="text-blue-900 whitespace-pre-wrap">${text}</p>`;
+        } else {
+            outputDiv.innerHTML = `<p class="text-red-500">No se pudo generar ideas. Inténtalo de nuevo.</p>`;
+        }
+    };
+
+    const generateLogo = async () => {
+        const prompt = document.getElementById('logo-prompt').value;
+        const outputDiv = document.getElementById('logo-output');
+        const button = document.getElementById('logo-button');
+
+        outputDiv.innerHTML = `<div class="flex items-center text-purple-600"><div class="loader mr-2"></div> Generando logo...</div>`;
+        button.disabled = true;
+
+        const payload = { instances: { prompt }, parameters: { "sampleCount": 1 } };
+        const apiKey = "";
+        const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${apiKey}`;
+
+        let response = null;
+        let result = null;
+        let retries = 0;
+        while (retries < 3) {
+            try {
+                response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                if (!response.ok) {
+                    if (response.status === 429) {
+                        retries++;
+                        await new Promise(res => setTimeout(res, Math.pow(2, retries) * 1000));
+                        continue;
+                    } else {
+                        throw new Error(`API call failed with status: ${response.status}`);
+                    }
+                }
+                result = await response.json();
+                break;
+            } catch (error) {
+                console.error("Fetch attempt failed:", error);
+                retries++;
+                await new Promise(res => setTimeout(res, Math.pow(2, retries) * 1000));
+            }
+        }
+        
+        button.disabled = false;
+        if (!result) {
+            outputDiv.innerHTML = `<p class="text-red-500">Error: No se pudo obtener una respuesta de la API.</p>`;
+            return;
+        }
+
+        const base64Data = result?.predictions?.[0]?.bytesBase64Encoded;
+        if (base64Data) {
+            outputDiv.innerHTML = `<img src="data:image/png;base64,${base64Data}" alt="Logo generado" class="max-w-full h-auto rounded-lg" />`;
+        } else {
+            outputDiv.innerHTML = `<p class="text-red-500">Error: No se pudo generar el logo. Inténtalo de nuevo.</p>`;
+        }
+    };
+    
+    // Función para manejar el modal
+    window.showModal = (message, isError = false) => {
+      const modal = document.getElementById('modal');
+      const modalMessage = document.getElementById('modal-message');
+      const modalIcon = document.getElementById('modal-icon');
+      const modalButton = document.getElementById('modal-button');
+      
+      modalMessage.textContent = message;
+      
+      if (isError) {
+        modalIcon.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x-circle"><circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6"/><path d="M9 9l6 6"/></svg>`;
+        modalIcon.className = 'bg-red-100 text-red-600 p-3 rounded-full mb-4';
+        modalButton.className = 'w-full bg-red-600 text-white font-bold py-2 px-4 rounded-full hover:bg-red-700 transition-colors duration-300';
+        modalButton.onclick = closeModal;
+      } else {
+        modalIcon.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-camera"><path d="M14.5 4h-5L7 7H4a2 2 0 00-2 2v9a2 2 0 002 2h16a2 2 0 002-2V9a2 2 0 00-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>`;
+        modalIcon.className = 'bg-blue-100 text-blue-600 p-3 rounded-full mb-4';
+        modalButton.className = 'w-full bg-blue-600 text-white font-bold py-2 px-4 rounded-full hover:bg-blue-700 transition-colors duration-300';
+        modalButton.onclick = closeModal;
+      }
+      modal.classList.remove('hidden');
+    };
+
+    window.closeModal = () => {
+      document.getElementById('modal').classList.add('hidden');
+    };
+
+    // Función para renderizar la aplicación
+    const renderApp = () => {
+      const appContainer = document.getElementById('app-container');
+      
+      if (state.uiState === 'initial') {
+        appContainer.innerHTML = renderInitialScreen();
+      } else if (state.uiState === 'loading') {
+        appContainer.innerHTML = renderLoadingScreen();
+      } else if (state.uiState === 'checklist') {
+        appContainer.innerHTML = renderChecklistScreen();
+        renderChecklistContent();
+      }
+    };
+    
+    const renderInitialScreen = () => {
+      return `
+        <div class="w-full max-w-2xl bg-white p-6 rounded-3xl shadow-2xl space-y-6 text-center">
+          <h1 class="text-3xl md:text-4xl font-bold mb-4 text-gray-900">
+            Guía Rápida y Lista de Verificación
+          </h1>
+          <p class="text-gray-600 text-lg">
+            Colabora en tu checklist de tienda de ropa en tiempo real.
+          </p>
+          <div class="space-y-4">
+            <input id="join-id-input" type="text" placeholder="Ingresa un ID de colaboración" class="w-full p-3 border border-gray-300 rounded-lg text-center" />
+            <button onclick="joinSharedList()" class="w-full bg-blue-600 text-white font-bold py-3 px-4 rounded-full hover:bg-blue-700 transition-colors duration-300">
+              Unirse a una lista existente
+            </button>
+            <div class="flex items-center justify-center my-4">
+              <span class="text-gray-500">o</span>
+            </div>
+            <button onclick="createNewSharedList()" class="w-full bg-green-600 text-white font-bold py-3 px-4 rounded-full hover:bg-green-700 transition-colors duration-300">
+              Crear nueva lista compartida
+            </button>
+          </div>
+        </div>
+      `;
+    };
+
+    const renderLoadingScreen = () => {
+      return `
+        <div class="w-full max-w-2xl bg-white p-6 rounded-3xl shadow-2xl space-y-4 text-center">
+          <h1 class="text-3xl md:text-4xl font-bold text-gray-900">Cargando lista...</h1>
+          <div class="flex justify-center items-center h-20">
+            <div class="loader w-10 h-10"></div>
+          </div>
+          <p class="text-gray-500">Por favor, espera un momento mientras conectamos.</p>
+        </div>
+      `;
+    };
+
+    const renderChecklistScreen = () => {
+      const totalCost = state.checklistItems.filter(item => item.completionDate).reduce((sum, item) => sum + (item.cost || 0), 0);
+      const totalRealCost = state.checklistItems.reduce((sum, item) => sum + (item.realCost || 0), 0);
+      
+      return `
+        <div class="w-full max-w-2xl bg-white p-6 rounded-3xl shadow-2xl space-y-4">
+          <h1 class="text-center text-3xl md:text-4xl font-bold mb-6 text-gray-900">
+            Guía Rápida y Lista de Verificación: <br />
+            Tienda de Ropa en Texas
+          </h1>
+          <div class="p-4 bg-gray-100 rounded-lg text-center shadow-inner">
+            <p class="text-sm font-medium text-gray-700">ID de Colaboración (Comparte esto con tu equipo):</p>
+            <p id="collaboration-id-display" class="text-xl font-bold text-blue-600 mt-1 break-all">${state.collaborationId}</p>
+          </div>
+          <h2 class="text-2xl font-bold mt-8 mb-4 text-gray-900 border-b-2 pb-2 text-center">
+            Herramientas de IA ✨
+          </h2>
+          <div class="space-y-6">
+            <div class="bg-blue-50 p-5 rounded-2xl shadow-inner">
+              <h3 class="text-xl font-semibold mb-3 text-blue-800 flex items-center">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-sparkles mr-2 h-6 w-6 text-blue-600"><path d="M9.982 17.72l-1.892 2.766a.75.75 0 01-1.285.228.75.75 0 01.127-1.126l2.1-1.353-.298-.436-.01-.018zM18.018 6.28l1.892-2.766a.75.75 0 011.285-.228.75.75 0 01-.127 1.126l-2.1 1.353.298.436.01.018zM12 21a.75.75 0 01-.75-.75V12a.75.75 0 011.5 0v8.25a.75.75 0 01-.75.75zM12 3a.75.75 0 01.75.75V12a.75.75 0 01-1.5 0V3.75a.75.75 0 01.75-.75zM21 12a.75.75 0 01-.75-.75h-8.25a.75.75 0 010 1.5h8.25a.75.75 0 01.75-.75zM3 12a.75.75 0 01.75-.75h8.25a.75.75 0 010 1.5H3.75a.75.75 0 01-.75-.75zM17.72 14.018l2.766-1.892a.75.75 0 01.228-1.285.75.75 0 01-1.126.127l-1.353 2.1-.436-.298-.018-.01zM6.28 9.982l-2.766 1.892a.75.75 0 01-.228 1.285.75.75 0 011.126-.127l1.353-2.1.436.298.018.01z"></svg>
+                Generador de Ideas de Marketing
+              </h3>
+              <p class="text-sm text-gray-700 mb-4">
+                Describe tu tienda de ropa (estilo, público objetivo, nombre) y obtén ideas creativas.
+              </p>
+              <textarea id="marketing-prompt" class="w-full p-3 border border-blue-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none" rows="3" placeholder="Ejemplo: Una boutique de ropa vintage llamada 'El Rincón Retro' para jóvenes de 18 a 30 años en Weslaco, Texas."></textarea>
+              <button id="marketing-button" onclick="window.generateMarketingIdeas()" class="mt-3 w-full bg-blue-600 text-white font-bold py-3 px-4 rounded-full flex items-center justify-center hover:bg-blue-700 transition-colors duration-300 disabled:bg-blue-400">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-sparkles mr-2"><path d="M9.982 17.72l-1.892 2.766a.75.75 0 01-1.285.228.75.75 0 01.127-1.126l2.1-1.353-.298-.436-.01-.018zM18.018 6.28l1.892-2.766a.75.75 0 011.285-.228.75.75 0 01-.127 1.126l-2.1 1.353.298.436.01.018zM12 21a.75.75 0 01-.75-.75V12a.75.75 0 011.5 0v8.25a.75.75 0 01-.75.75zM12 3a.75.75 0 01.75.75V12a.75.75 0 01-1.5 0V3.75a.75.75 0 01.75-.75zM21 12a.75.75 0 01-.75-.75h-8.25a.75.75 0 010 1.5h8.25a.75.75 0 01.75-.75zM3 12a.75.75 0 01.75-.75h8.25a.75.75 0 010 1.5H3.75a.75.75 0 01-.75-.75zM17.72 14.018l2.766-1.892a.75.75 0 01.228-1.285.75.75 0 01-1.126.127l-1.353 2.1-.436-.298-.018-.01zM6.28 9.982l-2.766 1.892a.75.75 0 01-.228 1.285.75.75 0 011.126-.127l1.353-2.1.436.298.018.01z"></svg>
+                Generar Ideas ✨
+              </button>
+              <div id="marketing-output" class="mt-4 p-4 bg-blue-100 rounded-lg"></div>
+            </div>
+            
+            <div class="bg-purple-50 p-5 rounded-2xl shadow-inner">
+              <h3 class="text-xl font-semibold mb-3 text-purple-800 flex items-center">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-camera mr-2 h-6 w-6 text-purple-600"><path d="M14.5 4h-5L7 7H4a2 2 0 00-2 2v9a2 2 0 002 2h16a2 2 0 002-2V9a2 2 0 00-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                Generador de Logo
+              </h3>
+              <p class="text-sm text-gray-700 mb-4">
+                Describe el logo que imaginas para tu tienda y obtén una imagen.
+              </p>
+              <textarea id="logo-prompt" class="w-full p-3 border border-purple-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500 resize-none" rows="2" placeholder="Ejemplo: Un logo minimalista con una percha y un nombre elegante 'Fashion Hub' en tonos pastel."></textarea>
+              <button id="logo-button" onclick="window.generateLogo()" class="mt-3 w-full bg-purple-600 text-white font-bold py-3 px-4 rounded-full flex items-center justify-center hover:bg-purple-700 transition-colors duration-300 disabled:bg-purple-400">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-camera mr-2"><path d="M14.5 4h-5L7 7H4a2 2 0 00-2 2v9a2 2 0 002 2h16a2 2 0 002-2V9a2 2 0 00-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                Generar Logo ✨
+              </button>
+              <div id="logo-output" class="mt-4 p-4 bg-white rounded-lg border border-purple-300 flex justify-center"></div>
+            </div>
+          </div>
+          
+          <div id="checklist-content" class="mt-8">
+            <!-- Sección de Trámites -->
+            <h2 class="text-2xl font-bold mt-8 mb-4 text-gray-900 border-b-2 pb-2">Trámites</h2>
+            <div id="tramites-progress" class="mb-6"></div>
+            <ul id="tramites-list" class="space-y-4"></ul>
+
+            <!-- Sección de Preparación Física -->
+            <h2 class="text-2xl font-bold mt-8 mb-4 text-gray-900 border-b-2 pb-2">Preparación Física de la Tienda</h2>
+            <div id="preparacion-fisica-progress" class="mb-6"></div>
+            <ul id="preparacion-fisica-list" class="space-y-4"></ul>
+          </div>
+        </div>
+
+        <div id="summary-card" class="w-full max-w-2xl bg-white p-6 rounded-3xl shadow-2xl mt-6 text-center">
+          <h2 class="text-xl font-bold mb-2">Resumen de Costos</h2>
+          <p class="text-sm text-gray-600">
+            Costo total estimado de trámites completados:
+          </p>
+          <p id="total-cost-display" class="text-2xl font-bold text-blue-600">
+            $${totalCost.toLocaleString('en-US')}
+          </p>
+          <hr class="my-4 border-gray-200" />
+          <h3 class="text-xl font-bold mb-2">Costo Real Total del Proyecto</h3>
+          <p id="total-real-cost-display" class="text-2xl font-bold text-blue-600">
+            $${totalRealCost.toLocaleString('en-US')}
+          </p>
+        </div>
+        
+        <div id="buttons-container" class="w-full max-w-2xl bg-white p-6 rounded-3xl shadow-2xl mt-4 space-y-2">
+          <button id="download-csv-btn" class="w-full bg-blue-600 text-white font-bold py-3 px-4 rounded-full flex items-center justify-center hover:bg-blue-700 transition-colors duration-300">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-download mr-2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            Descargar Lista (CSV)
+          </button>
+          <button id="generate-pdf-btn" class="w-full bg-green-600 text-white font-bold py-3 px-4 rounded-full flex items-center justify-center hover:bg-green-700 transition-colors duration-300">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-file-text mr-2"><path d="M15 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V7z"/><path d="M14 2v4a2 2 0 002 2h4"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>
+            Generar Lista (PDF)
+          </button>
+        </div>
+      `;
+    };
+    
+    // Función que renderiza el contenido de la checklist (tablas y totales)
+    const renderChecklistContent = () => {
+        const tramitesItems = state.checklistItems.filter(item => item.section === 'Trámites');
+        const preparacionFisicaItems = state.checklistItems.filter(item => item.section === 'Preparación Física');
+        const completedTramitesTasks = tramitesItems.filter(item => item.completionDate).length;
+        const totalTramitesTasks = tramitesItems.length;
+        const tramitesProgressPercentage = totalTramitesTasks > 0 ? (completedTramitesTasks / totalTramitesTasks) * 100 : 0;
+        const completedPreparacionFisicaTasks = preparacionFisicaItems.filter(item => item.completionDate).length;
+        const totalPreparacionFisicaTasks = preparacionFisicaItems.length;
+        const preparacionFisicaProgressPercentage = totalPreparacionFisicaTasks > 0 ? (completedPreparacionFisicaTasks / totalPreparacionFisicaTasks) * 100 : 0;
+        const totalCost = state.checklistItems.filter(item => item.completionDate).reduce((sum, item) => sum + (item.cost || 0), 0);
+        const totalRealCost = state.checklistItems.reduce((sum, item) => sum + (item.realCost || 0), 0);
+
+        renderSection(tramitesItems, 'tramites-list', tramitesProgressPercentage, 'tramites-progress');
+        renderSection(preparacionFisicaItems, 'preparacion-fisica-list', preparacionFisicaProgressPercentage, 'preparacion-fisica-progress');
+        document.getElementById('total-cost-display').textContent = `$${totalCost.toLocaleString('en-US')}`;
+        document.getElementById('total-real-cost-display').textContent = `$${totalRealCost.toLocaleString('en-US')}`;
+
+        document.getElementById('download-csv-btn').onclick = handleDownloadCSV;
+        document.getElementById('generate-pdf-btn').onclick = handleGeneratePDF;
+        document.getElementById('marketing-button').onclick = generateMarketingIdeas;
+        document.getElementById('logo-button').onclick = generateLogo;
+    };
+    
+    const renderSection = (items, listId, progressPercentage, progressId) => {
+        const listElement = document.getElementById(listId);
+        const progressElement = document.getElementById(progressId);
+        if (!listElement || !progressElement) return;
+
+        const completedItems = items.filter(item => item.completionDate).length;
+        const totalItems = items.length;
+
+        progressElement.innerHTML = `
+          <div class="flex justify-between items-center mb-1">
+            <span class="text-sm font-medium text-gray-700">
+              Progreso: ${completedItems} de ${totalItems} completados
+            </span>
+            <span class="text-sm font-bold text-blue-600">
+              ${progressPercentage.toFixed(0)}%
+            </span>
+          </div>
+          <div class="w-full bg-gray-200 rounded-full h-2.5">
+            <div
+              class="bg-blue-600 h-2.5 rounded-full transition-all duration-500"
+              style="width: ${progressPercentage}%"
+            ></div>
+          </div>
+        `;
+
+        listElement.innerHTML = items.map(item => `
+          <li class="flex flex-col p-4 bg-gray-50 rounded-2xl transition-all duration-300 ease-in-out border-2 border-transparent hover:border-blue-500">
+            <div class="flex items-center justify-between cursor-pointer" onclick="handleToggleExpand(${item.id})">
+              <div class="flex items-center">
+                ${item.completionDate ? 
+                  `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-check-circle h-6 w-6 text-green-500"><path d="M22 11.08V12a10 10 0 11-5.93-8.8"/><path d="M22 4L12 14.01l-3-3"/></svg>` : 
+                  `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-circle h-6 w-6 text-gray-400"><circle cx="12" cy="12" r="10"/></svg>`
+                }
+                <span class="ml-3 text-lg transition-colors duration-300 ${item.completionDate ? 'text-gray-500 line-through' : 'text-gray-900'}">
+                  ${item.id}. ${item.task}
+                </span>
+              </div>
+              ${item.isExpanded ? 
+                `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucude-chevron-down text-gray-500 ml-2"><path d="M6 9l6 6 6-6"/></svg>` : 
+                `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right text-gray-500 ml-2"><path d="M9 18l6-6-6-6"/></svg>`
+              }
+            </div>
+
+            <div id="details-${item.id}" class="pl-10 mt-3 text-sm text-gray-600 space-y-2 overflow-hidden transition-all duration-300 ease-in-out" style="max-height: ${item.isExpanded ? '600px' : '0px'}">
+              <div class="flex items-center">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-calendar h-4 w-4 mr-2 text-gray-400"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                <span>
+                  Fecha de Inicio:
+                  <input type="date" value="${item.startDate}" onchange="handleStartDateChange(${item.id}, this.value)" class="bg-white border-b-2 border-gray-300 focus:outline-none focus:border-blue-500 transition-colors duration-300 px-1" />
+                </span>
+              </div>
+              <div class="flex items-center">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-calendar h-4 w-4 mr-2 text-gray-400"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                <span>
+                  Fecha de Finalización:
+                  <input type="date" value="${item.completionDate}" onchange="handleCompletionDateChange(${item.id}, this.value)" class="bg-white border-b-2 border-gray-300 focus:outline-none focus:border-blue-500 transition-colors duration-300 px-1" />
+                </span>
+              </div>
+              <div class="flex items-center">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clock h-4 w-4 mr-2 text-gray-400"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                <span>
+                  Tiempo Estimado: ${item.estimatedTime}
+                </span>
+              </div>
+              <div class="flex justify-between items-center mt-2">
+                <div class="flex items-center">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-dollar-sign h-4 w-4 mr-2 text-gray-400"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>
+                  <span>
+                    ${item.costLabel}: $${item.cost.toLocaleString('en-US')}
+                  </span>
+                </div>
+                <button onclick="handlePaymentDocumentUpload(${item.id})" class="flex items-center text-blue-600 hover:text-blue-800 transition-colors duration-300">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-camera h-4 w-4 mr-2"><path d="M14.5 4h-5L7 7H4a2 2 0 00-2 2v9a2 2 0 002 2h16a2 2 0 002-2V9a2 2 0 00-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                  Subir comprobante
+                </button>
+              </div>
+              ${item.paymentDocumentUrl ? `<p class="text-xs text-green-500 mt-1">Comprobante de pago subido (simulado): ${item.paymentDocumentUrl}</p>` : ''}
+              <button onclick="handleDocumentUpload(${item.id})" class="flex items-center text-blue-600 hover:text-blue-800 transition-colors duration-300 mt-2">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-camera h-4 w-4 mr-2"><path d="M14.5 4h-5L7 7H4a2 2 0 00-2 2v9a2 2 0 002 2h16a2 2 0 002-2V9a2 2 0 00-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                Subir documento del trámite
+              </button>
+              ${item.documentUrl ? `<p class="text-xs text-green-500 mt-1">Documento del trámite subido (simulado): ${item.documentUrl}</p>` : ''}
+              <div class="mt-4">
+                <label class="block text-sm font-medium text-gray-700">Notas Adicionales:</label>
+                <textarea onchange="handleNotesChange(${item.id}, this.value)" class="mt-1 block w-full p-2 border border-gray-300 rounded-md shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm" rows="3" placeholder="Añade aquí cualquier nota importante...">${item.notes}</textarea>
+              </div>
+              <div class="mt-4">
+                <label class="block text-sm font-medium text-gray-700">Costo Real:</label>
+                <input type="number" value="${item.realCost}" onchange="handleRealCostChange(${item.id}, this.value)" class="mt-1 block w-full p-2 border border-gray-300 rounded-md shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm" placeholder="0.00" />
+              </div>
+            </div>
+          </li>
+        `).join('');
+    };
+
+    // Manejadores de eventos globales
+    window.handleToggleExpand = (id) => {
+      const itemIndex = state.checklistItems.findIndex(item => item.id === id);
+      if (itemIndex > -1) {
+        state.checklistItems[itemIndex].isExpanded = !state.checklistItems[itemIndex].isExpanded;
+        renderApp();
+        saveChanges();
+      }
+    };
+    window.handleStartDateChange = (id, value) => {
+      const itemIndex = state.checklistItems.findIndex(item => item.id === id);
+      if (itemIndex > -1) {
+        state.checklistItems[itemIndex].startDate = value;
+        saveChanges();
+      }
+    };
+    window.handleCompletionDateChange = (id, value) => {
+      const itemIndex = state.checklistItems.findIndex(item => item.id === id);
+      if (itemIndex > -1) {
+        state.checklistItems[itemIndex].completionDate = value;
+        saveChanges();
+      }
+    };
+    window.handleNotesChange = (id, value) => {
+      const itemIndex = state.checklistItems.findIndex(item => item.id === id);
+      if (itemIndex > -1) {
+        state.checklistItems[itemIndex].notes = value;
+        saveChanges();
+      }
+    };
+    window.handleRealCostChange = (id, value) => {
+      const itemIndex = state.checklistItems.findIndex(item => item.id === id);
+      if (itemIndex > -1) {
+        state.checklistItems[itemIndex].realCost = parseFloat(value) || 0;
+        saveChanges();
+      }
+    };
+    window.handleDocumentUpload = (id) => {
+      const itemIndex = state.checklistItems.findIndex(item => item.id === id);
+      if (itemIndex > -1) {
+        state.checklistItems[itemIndex].documentUrl = 'documento-ejemplo.pdf';
+        showModal("Esta función simula la carga de un documento comprobatorio del trámite. En una aplicación real, se abriría la cámara del celular y se guardaría el archivo en un servicio de almacenamiento en la nube.");
+        saveChanges();
+      }
+    };
+    window.handlePaymentDocumentUpload = (id) => {
+      const itemIndex = state.checklistItems.findIndex(item => item.id === id);
+      if (itemIndex > -1) {
+        state.checklistItems[itemIndex].paymentDocumentUrl = 'comprobante-ejemplo.png';
+        showModal("Esta función simula la carga de un comprobante de pago o de inicio del trámite. En una aplicación real, se abriría la cámara del celular y se guardaría el archivo en un servicio de almacenamiento en la nube.");
+        saveChanges();
+      }
+    };
+
+    window.handleDownloadCSV = () => {
+      const headers = ["ID", "Tarea", "Costo/Presupuesto Estimado", "Costo Real", "Tiempo Estimado", "Fecha de Inicio", "Fecha de Finalización", "Notas"];
+      const rows = state.checklistItems.map(item => [
+        item.id,
+        `"${item.task.replace(/"/g, '""')}"`,
+        `$${item.cost}`,
+        `$${item.realCost}`,
+        `"${item.estimatedTime.replace(/"/g, '""')}"`,
+        item.startDate,
+        item.completionDate,
+        `"${item.notes.replace(/"/g, '""')}"`
+      ]);
+
+      const csvContent = [
+        headers.join(','),
+        ...rows.map(e => e.join(','))
+      ].join('\n');
+
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const link = document.createElement("a");
+      if (link.download !== undefined) {
+        const url = URL.createObjectURL(blob);
+        link.setAttribute("href", url);
+        link.setAttribute("download", "lista_de_verificacion_tienda_ropa.csv");
+        link.style.visibility = 'hidden';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+    };
+
+    window.handleGeneratePDF = () => {
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF();
+      let y = 20;
+
+      doc.setFontSize(18);
+      doc.text("Guía Rápida y Lista de Verificación: Tienda de Ropa en Texas", 10, y);
+      y += 10;
+      doc.setFontSize(12);
+      doc.text(`ID de Colaboración: ${state.collaborationId ? state.collaborationId : 'N/A'}`, 10, y);
+      y += 20;
+
+      const itemsBySection = state.checklistItems.reduce((acc, item) => {
+        if (!acc[item.section]) { acc[item.section] = []; }
+        acc[item.section].push(item);
+        return acc;
+      }, {});
+      
+      Object.keys(itemsBySection).forEach(sectionTitle => {
+        if (y > 280) { doc.addPage(); y = 20; }
+        doc.setFontSize(14);
+        doc.text(sectionTitle, 10, y);
+        y += 10;
+        
+        itemsBySection[sectionTitle].forEach((item) => {
+          if (y > 280) { doc.addPage(); y = 20; }
+          doc.setFontSize(12);
+          doc.text(`${item.id}. ${item.task}`, 15, y);
+          y += 7;
+          doc.setFontSize(10);
+          doc.text(`  - Estado: ${item.completionDate ? 'Completado' : 'Pendiente'}`, 20, y);
+          y += 5;
+          if (item.startDate) { doc.text(`  - Fecha de inicio: ${item.startDate}`, 20, y); y += 5; }
+          if (item.completionDate) { doc.text(`  - Fecha de finalización: ${item.completionDate}`, 20, y); y += 5; }
+          if (item.cost > 0) { doc.text(`  - ${item.costLabel}: $${item.cost.toLocaleString('en-US')}`, 20, y); y += 5; }
+          if (item.realCost > 0) { doc.text(`  - Costo Real: $${item.realCost.toLocaleString('en-US')}`, 20, y); y += 5; }
+          const estimatedTimeText = `  - Tiempo estimado: ${item.estimatedTime}`;
+          const timeLines = doc.splitTextToSize(estimatedTimeText, 170);
+          doc.text(timeLines, 20, y);
+          y += timeLines.length * 5;
+          
+          if (item.notes) {
+            const notesLines = doc.splitTextToSize(`  - Notas: ${item.notes}`, 170);
+            doc.text(notesLines, 20, y);
+            y += notesLines.length * 5;
+          }
+          if (item.documentUrl) { doc.text(`  - Documento del trámite (simulado): ${item.documentUrl}`, 20, y); y += 5; }
+          if (item.paymentDocumentUrl) { doc.text(`  - Comprobante de pago (simulado): ${item.paymentDocumentUrl}`, 20, y); y += 5; }
+          y += 5;
+        });
+      });
+
+      doc.addPage();
+      y = 20;
+      doc.setFontSize(18);
+      doc.text("Resumen de Costos del Proyecto", 10, y);
+      y += 10;
+      doc.setFontSize(12);
+      const totalRealCost = state.checklistItems.reduce((sum, item) => sum + (item.realCost || 0), 0);
+      doc.text(`Costo Real Total del Proyecto: $${totalRealCost.toLocaleString('en-US')}`, 10, y);
+      doc.save('lista_de_verificacion_tienda_ropa.pdf');
+    };
+
+    window.onload = () => {
+      // Exponer las funciones globales para que el HTML pueda acceder a ellas
+      window.generateMarketingIdeas = generateMarketingIdeas;
+      window.generateLogo = generateLogo;
+      setupApp();
+    };
+  </script>
+</head>
+<body class="bg-gray-100 font-inter text-gray-800 p-4 min-h-screen flex flex-col items-center">
+  <div id="app-container" class="w-full max-w-2xl">
+    <!-- El contenido de la aplicación se renderizará aquí -->
+  </div>
+    <!-- Modal de notificación -->
+    <div id="modal" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50 hidden">
+      <div class="bg-white p-6 rounded-2xl shadow-xl max-w-sm w-full relative">
+        <button onclick="closeModal()" class="absolute top-3 right-3 text-gray-400 hover:text-gray-600">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-x"><path d="M18 6L6 18"/><path d="M6 6l12 12"/></svg>
+        </button>
+        <div class="flex flex-col items-center text-center">
+          <div id="modal-icon" class="bg-blue-100 text-blue-600 p-3 rounded-full mb-4">
+            <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-camera"><path d="M14.5 4h-5L7 7H4a2 2 0 00-2 2v9a2 2 0 002 2h16a2 2 0 002-2V9a2 2 0 00-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+          </div>
+          <p class="text-lg font-semibold text-gray-800 mb-4">
+            Aviso
+          </p>
+          <p id="modal-message" class="text-sm text-gray-600 mb-6">
+          </p>
+          <button id="modal-button" onclick="closeModal()" class="w-full bg-blue-600 text-white font-bold py-2 px-4 rounded-full hover:bg-blue-700 transition-colors duration-300">
+            Cerrar
+          </button>
+        </div>
+      </div>
+    </div>
+</body>
+</html>
